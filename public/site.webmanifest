@@ -1,0 +1,19 @@
+﻿{
+  "name": "Iftar Vakti",
+  "short_name": "Iftar",
+  "icons": [
+    {
+      "src": "/favicon-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/favicon-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ],
+  "theme_color": "#f26a1b",
+  "background_color": "#fff7f2",
+  "display": "standalone"
+}

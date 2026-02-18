@@ -10,15 +10,15 @@ interface ShareButtonProps {
 
 export function ShareButton({ cityName, times }: ShareButtonProps) {
   const handleShare = async () => {
-    const text = `ğŸŒ™ ${cityName} Namaz Vakitleri\n\nÄ°msak: ${times.imsak}\nGÃ¼neÅŸ: ${times.gunes}\nÃ–ÄŸle: ${times.ogle}\nÄ°kindi: ${times.ikindi}\nAkÅŸam: ${times.aksam}\nYatsÄ±: ${times.yatsi}\n\nğŸ“± iftarvaktim.com.tr`;
+    const text = `🌙 ${cityName} Namaz Vakitleri\n\nİmsak: ${times.imsak}\nGüneş: ${times.gunes}\nÖğle: ${times.ogle}\nİkindi: ${times.ikindi}\nAkşam: ${times.aksam}\nYatsı: ${times.yatsi}\n\n📱 iftarvaktim.com.tr`;
 
     if (navigator.share) {
       try {
-        await navigator.share({ title: "Ä°ftar Vakti", text });
+        await navigator.share({ title: "İftar Vakti", text });
       } catch {}
     } else {
       await navigator.clipboard.writeText(text);
-      toast({ title: "KopyalandÄ±!", description: "Namaz vakitleri panoya kopyalandÄ±." });
+      toast({ title: "Kopyalandı!", description: "Namaz vakitleri panoya kopyalandı." });
     }
   };
 
@@ -31,7 +31,7 @@ export function ShareButton({ cityName, times }: ShareButtonProps) {
       onClick={handleShare}
     >
       <Share2 className="h-4 w-4" />
-      PaylaÅŸ
+      Paylaş
     </Button>
   );
 }

@@ -1,54 +1,255 @@
 import type { ApiState } from "./api";
 
-interface IpApiResponse {
-  status: string;
-  city: string;
-  regionName: string;
-  country: string;
-  lat: number;
-  lon: number;
+interface IpApiCoResponse {
+  city?: string;
+  region?: string;
+  country_code?: string;
 }
 
-// Normalize Turkish characters for matching
-function normalizeCity(name: string): string {
+interface IpWhoIsResponse {
+  success?: boolean;
+  city?: string;
+  region?: string;
+  country_code?: string;
+}
+
+interface IpInfoResponse {
+  city?: string;
+  region?: string;
+  country?: string;
+}
+
+interface NominatimAddress {
+  city?: string;
+  town?: string;
+  county?: string;
+  municipality?: string;
+  state?: string;
+  province?: string;
+  district?: string;
+  city_district?: string;
+  suburb?: string;
+  village?: string;
+  hamlet?: string;
+}
+
+interface NominatimReverseResponse {
+  address?: NominatimAddress;
+}
+
+export interface DetectLocationOptions {
+  preferBrowser?: boolean;
+  browserTimeoutMs?: number;
+  allowIpFallback?: boolean;
+}
+
+export interface DetectedLocation {
+  cityName: string | null;
+  districtName: string | null;
+}
+
+const REQUEST_TIMEOUT_MS = 7000;
+
+// Uses unicode escapes so normalization stays reliable regardless of file encoding.
+export function normalizeLocationName(name: string): string {
   return name
+    .trim()
     .toLocaleLowerCase("tr-TR")
-    .replace(/ı/g, "i")
-    .replace(/ö/g, "o")
-    .replace(/ü/g, "u")
-    .replace(/ş/g, "s")
-    .replace(/ç/g, "c")
-    .replace(/ğ/g, "g")
-    .replace(/İ/g, "i");
+    .replace(/\u0131/g, "i")
+    .replace(/\u011f/g, "g")
+    .replace(/\u00fc/g, "u")
+    .replace(/\u015f/g, "s")
+    .replace(/\u00f6/g, "o")
+    .replace(/\u00e7/g, "c")
+    .replace(/\bilcesi\b/g, "")
+    .replace(/\bilce\b/g, "")
+    .replace(/\bil\u00e7esi\b/g, "")
+    .replace(/\bil\u00e7e\b/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+async function fetchJsonWithTimeout<T>(
+  url: string,
+  timeoutMs = REQUEST_TIMEOUT_MS
+): Promise<T | null> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) return null;
+    return (await res.json()) as T;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function pickStateName(address: NominatimAddress): string | null {
+  return (
+    address.province ||
+    address.state ||
+    address.city ||
+    address.town ||
+    address.county ||
+    address.municipality ||
+    null
+  );
+}
+
+function pickDistrictName(address: NominatimAddress): string | null {
+  return (
+    address.district ||
+    address.city_district ||
+    address.suburb ||
+    address.county ||
+    address.town ||
+    address.village ||
+    address.hamlet ||
+    address.municipality ||
+    null
+  );
+}
+
+async function reverseGeocodeLocation(
+  latitude: number,
+  longitude: number
+): Promise<DetectedLocation> {
+  const url =
+    "https://nominatim.openstreetmap.org/reverse" +
+    `?format=json&lat=${latitude}&lon=${longitude}` +
+    "&addressdetails=1&accept-language=tr";
+
+  const data = await fetchJsonWithTimeout<NominatimReverseResponse>(url, 8000);
+  if (!data?.address) {
+    return { cityName: null, districtName: null };
+  }
+
+  const cityName = pickStateName(data.address);
+  const districtName = pickDistrictName(data.address);
+
+  if (
+    cityName &&
+    districtName &&
+    normalizeLocationName(cityName) === normalizeLocationName(districtName)
+  ) {
+    return { cityName, districtName: null };
+  }
+
+  return { cityName, districtName };
+}
+
+export async function detectLocationFromBrowser(
+  timeoutMs = 12000
+): Promise<DetectedLocation> {
+  if (typeof window === "undefined" || !navigator.geolocation) {
+    return { cityName: null, districtName: null };
+  }
+
+  try {
+    const position = await new Promise<GeolocationPosition>((resolve, reject) => {
+      navigator.geolocation.getCurrentPosition(resolve, reject, {
+        enableHighAccuracy: true,
+        timeout: timeoutMs,
+        maximumAge: 0,
+      });
+    });
+
+    return reverseGeocodeLocation(
+      position.coords.latitude,
+      position.coords.longitude
+    );
+  } catch {
+    return { cityName: null, districtName: null };
+  }
+}
+
+export async function detectLocationFromIP(): Promise<DetectedLocation> {
+  // Provider 1: ipapi.co
+  const ipApiCo =
+    await fetchJsonWithTimeout<IpApiCoResponse>("https://ipapi.co/json/");
+  if (ipApiCo && (!ipApiCo.country_code || ipApiCo.country_code === "TR")) {
+    const cityName = ipApiCo.region || ipApiCo.city || null;
+    if (cityName) return { cityName, districtName: null };
+  }
+
+  // Provider 2: ipwho.is
+  const ipWhoIs = await fetchJsonWithTimeout<IpWhoIsResponse>("https://ipwho.is/");
+  if (
+    ipWhoIs &&
+    ipWhoIs.success !== false &&
+    (!ipWhoIs.country_code || ipWhoIs.country_code === "TR")
+  ) {
+    const cityName = ipWhoIs.region || ipWhoIs.city || null;
+    if (cityName) return { cityName, districtName: null };
+  }
+
+  // Provider 3: ipinfo.io
+  const ipInfo = await fetchJsonWithTimeout<IpInfoResponse>("https://ipinfo.io/json");
+  if (ipInfo && (!ipInfo.country || ipInfo.country === "TR")) {
+    const cityName = ipInfo.region || ipInfo.city || null;
+    if (cityName) return { cityName, districtName: null };
+  }
+
+  return { cityName: null, districtName: null };
+}
+
+export async function detectLocation(
+  options: DetectLocationOptions = {}
+): Promise<DetectedLocation> {
+  const {
+    preferBrowser = false,
+    browserTimeoutMs = 12000,
+    allowIpFallback = true,
+  } = options;
+
+  if (preferBrowser) {
+    const browserLocation = await detectLocationFromBrowser(browserTimeoutMs);
+    if (browserLocation.cityName) return browserLocation;
+    if (!allowIpFallback) return browserLocation;
+  }
+
+  return detectLocationFromIP();
+}
+
+// Backward-compatible helpers.
+export async function detectCityFromBrowser(
+  timeoutMs = 12000
+): Promise<string | null> {
+  const result = await detectLocationFromBrowser(timeoutMs);
+  return result.cityName;
 }
 
 export async function detectCityFromIP(): Promise<string | null> {
-  try {
-    const res = await fetch("http://ip-api.com/json/?fields=status,city,regionName,country");
-    if (!res.ok) return null;
-    const data: IpApiResponse = await res.json();
-    if (data.status !== "success") return null;
-    // Return the region/state name (e.g. "Istanbul", "Denizli")
-    return data.regionName || data.city || null;
-  } catch {
-    return null;
-  }
+  const result = await detectLocationFromIP();
+  return result.cityName;
 }
 
-export function matchCityToState(cityName: string, states: ApiState[]): ApiState | null {
-  const normalized = normalizeCity(cityName);
-  
-  // Try exact match first
+export async function detectCity(
+  options: DetectLocationOptions = {}
+): Promise<string | null> {
+  const result = await detectLocation(options);
+  return result.cityName;
+}
+
+export function matchCityToState(
+  cityName: string,
+  states: ApiState[]
+): ApiState | null {
+  const normalized = normalizeLocationName(cityName);
+  if (!normalized) return null;
+
   for (const state of states) {
-    if (normalizeCity(state.name) === normalized) return state;
-    if (normalizeCity(state.name_en) === normalized) return state;
+    if (normalizeLocationName(state.name) === normalized) return state;
+    if (normalizeLocationName(state.name_en) === normalized) return state;
   }
-  
-  // Try partial match
+
   for (const state of states) {
-    if (normalizeCity(state.name).includes(normalized)) return state;
-    if (normalized.includes(normalizeCity(state.name))) return state;
+    if (normalizeLocationName(state.name).includes(normalized)) return state;
+    if (normalized.includes(normalizeLocationName(state.name))) return state;
   }
-  
+
   return null;
 }

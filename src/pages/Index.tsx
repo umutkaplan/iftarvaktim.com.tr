@@ -1,8 +1,8 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { fetchStates, fetchDistricts, fetchDailyPrayerTimes, fetchWeeklyPrayerTimes, formatStateName, formatDistrictName } from "@/lib/api";
+import { fetchStates, fetchDistricts, fetchDailyPrayerTimes, fetchWeeklyPrayerTimes, formatStateName, formatDistrictName, type ApiDistrict } from "@/lib/api";
 import { apiEntryToDailyTimes, formatDateTurkish, getRamazanCountdown } from "@/lib/prayer-times";
-import { detectCityFromIP, matchCityToState } from "@/lib/geolocation";
+import { detectLocation, matchCityToState, normalizeLocationName } from "@/lib/geolocation";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { CitySelect } from "@/components/CitySelect";
 import { Countdown } from "@/components/Countdown";
@@ -16,12 +16,25 @@ import { RecipesSection } from "@/components/RecipesSection";
 import { RestaurantsSection } from "@/components/RestaurantsSection";
 import { DonationBanner } from "@/components/DonationBanner";
 import { Skeleton } from "@/components/ui/skeleton";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Moon } from "lucide-react";
 import { toast } from "@/hooks/use-toast";
 
 // Default: İstanbul (539) -> İstanbul merkez (9541)
 const DEFAULT_STATE_ID = "539";
-const DEFAULT_DISTRICT_ID = "9541";
+const LOCATION_CONSENT_KEY = "location_consent_v1";
+const LOCATION_AUTO_RESOLVED_KEY = "location_auto_resolved_v1";
+
+type ConsentRequestSource = "auto" | "manual";
 
 function getSavedLocation() {
   try {
@@ -33,11 +46,92 @@ function getSavedLocation() {
   }
 }
 
+function getLocationConsent(): boolean {
+  try {
+    return localStorage.getItem(LOCATION_CONSENT_KEY) === "granted";
+  } catch {
+    return false;
+  }
+}
+
+function getAutoLocationResolved(): boolean {
+  try {
+    return localStorage.getItem(LOCATION_AUTO_RESOLVED_KEY) === "done";
+  } catch {
+    return false;
+  }
+}
+
+function findDistrictByName(
+  districtName: string,
+  districts: ApiDistrict[]
+): ApiDistrict | null {
+  const normalized = normalizeLocationName(districtName);
+  if (!normalized) return null;
+
+  for (const district of districts) {
+    if (normalizeLocationName(district.name) === normalized) return district;
+    if (normalizeLocationName(district.name_en) === normalized) return district;
+  }
+
+  for (const district of districts) {
+    if (normalizeLocationName(district.name).includes(normalized)) return district;
+    if (normalized.includes(normalizeLocationName(district.name))) return district;
+  }
+
+  return null;
+}
+
+function findDefaultDistrict(
+  districts: ApiDistrict[],
+  stateName?: string,
+  stateNameEn?: string
+): ApiDistrict | null {
+  const normalizedStateName = stateName ? normalizeLocationName(stateName) : "";
+  const normalizedStateNameEn = stateNameEn
+    ? normalizeLocationName(stateNameEn)
+    : "";
+
+  if (normalizedStateName || normalizedStateNameEn) {
+    const exactStateDistrict = districts.find((district) => {
+      const normalizedDistrictName = normalizeLocationName(district.name);
+      const normalizedDistrictNameEn = normalizeLocationName(district.name_en);
+      return (
+        (normalizedStateName &&
+          (normalizedDistrictName === normalizedStateName ||
+            normalizedDistrictNameEn === normalizedStateName)) ||
+        (normalizedStateNameEn &&
+          (normalizedDistrictName === normalizedStateNameEn ||
+            normalizedDistrictNameEn === normalizedStateNameEn))
+      );
+    });
+
+    if (exactStateDistrict) return exactStateDistrict;
+  }
+
+  const merkezDistrict =
+    districts.find((district) =>
+      normalizeLocationName(district.name).includes("merkez")
+    ) ||
+    districts.find((district) =>
+      normalizeLocationName(district.name_en).includes("merkez")
+    );
+
+  return merkezDistrict || districts[0] || null;
+}
+
 const Index = () => {
   const saved = getSavedLocation();
   const [selectedStateId, setSelectedStateId] = useState(saved.stateId);
   const [selectedDistrictId, setSelectedDistrictId] = useState(saved.districtId);
   const [isDetecting, setIsDetecting] = useState(false);
+  const [pendingDetectedDistrictName, setPendingDetectedDistrictName] = useState("");
+  const [hasLocationConsent, setHasLocationConsent] = useState(getLocationConsent);
+  const [hasAutoLocationResolved, setHasAutoLocationResolved] = useState(
+    getAutoLocationResolved
+  );
+  const [showLocationConsentDialog, setShowLocationConsentDialog] = useState(false);
+  const [consentRequestSource, setConsentRequestSource] = useState<ConsentRequestSource>("auto");
   const autoDetectDone = useRef(false);
 
   const today = new Date();
@@ -74,28 +168,21 @@ const Index = () => {
     enabled: !!selectedDistrictId,
   });
 
-  // Auto-detect location from IP on first visit
-  useEffect(() => {
-    if (autoDetectDone.current) return;
-    if (states.length === 0) return;
-    // If user already has a saved location, skip auto-detect
-    if (saved.stateId) {
-      autoDetectDone.current = true;
-      // If no stateId set yet, use saved
-      if (!selectedStateId) {
-        setSelectedStateId(saved.stateId);
-      }
-      return;
-    }
-    autoDetectDone.current = true;
-    handleDetectLocation(true);
-  }, [states]);
-
-  const handleDetectLocation = useCallback(async (silent = false) => {
+  const handleDetectLocation = useCallback(async (
+    silent = false,
+    preferBrowser = false,
+    markAutoResolved = false
+  ) => {
     if (states.length === 0) return;
     setIsDetecting(true);
+
     try {
-      const cityName = await detectCityFromIP();
+      const detected = await detectLocation({
+        preferBrowser,
+        allowIpFallback: !preferBrowser,
+      });
+      const cityName = detected.cityName;
+
       if (cityName) {
         const matched = matchCityToState(cityName, states);
         if (matched) {
@@ -103,32 +190,136 @@ const Index = () => {
           localStorage.setItem("selectedStateId", matched._id);
           setSelectedDistrictId("");
           localStorage.removeItem("selectedDistrictId");
+          setPendingDetectedDistrictName(detected.districtName || "");
+
           if (!silent) {
-            toast({ title: "📍 Konum algılandı", description: `${formatStateName(matched.name)} olarak ayarlandı.` });
+            toast({
+              title: "Konum algılandı",
+              description: `${formatStateName(matched.name)} olarak ayarlandı.`,
+            });
           }
-        } else if (!silent) {
-          // Fallback to Istanbul
-          setSelectedStateId(DEFAULT_STATE_ID);
-          localStorage.setItem("selectedStateId", DEFAULT_STATE_ID);
-          toast({ title: "Konum algılanamadı", description: "Varsayılan olarak İstanbul seçildi.", variant: "destructive" });
-        } else {
-          setSelectedStateId(DEFAULT_STATE_ID);
-          localStorage.setItem("selectedStateId", DEFAULT_STATE_ID);
-        }
-      } else {
-        setSelectedStateId(DEFAULT_STATE_ID);
-        localStorage.setItem("selectedStateId", DEFAULT_STATE_ID);
-        if (!silent) {
-          toast({ title: "Konum algılanamadı", description: "Varsayılan olarak İstanbul seçildi.", variant: "destructive" });
+          return;
         }
       }
-    } catch {
+
+      // User explicitly asked for browser location; do not silently fallback to IP-based city.
+      if (preferBrowser && !silent) {
+        toast({
+          title: "Konum alınamadı",
+          description: "Tarayıcı konum izni kapalı olabilir. Lütfen konum iznini açıp tekrar deneyin.",
+          variant: "destructive",
+        });
+        return;
+      }
+
+      // Silent/background flow can still use a deterministic default.
       setSelectedStateId(DEFAULT_STATE_ID);
-      localStorage.setItem("selectedStateId", DEFAULT_STATE_ID);
+      setSelectedDistrictId("");
+      setPendingDetectedDistrictName("");
+      if (!silent) {
+        localStorage.setItem("selectedStateId", DEFAULT_STATE_ID);
+        localStorage.removeItem("selectedDistrictId");
+        toast({
+          title: "Konum algılanamadı",
+          description: "Varsayılan olarak İstanbul seçildi.",
+          variant: "destructive",
+        });
+      }
+    } catch {
+      if (preferBrowser && !silent) {
+        toast({
+          title: "Konum alınamadı",
+          description: "Tarayıcı konum izni kapalı olabilir. Lütfen konum iznini açıp tekrar deneyin.",
+          variant: "destructive",
+        });
+        return;
+      }
+
+      setSelectedStateId(DEFAULT_STATE_ID);
+      setSelectedDistrictId("");
+      setPendingDetectedDistrictName("");
+      if (!silent) {
+        localStorage.setItem("selectedStateId", DEFAULT_STATE_ID);
+        localStorage.removeItem("selectedDistrictId");
+      }
     } finally {
+      if (markAutoResolved) {
+        try {
+          localStorage.setItem(LOCATION_AUTO_RESOLVED_KEY, "done");
+        } catch {
+          // no-op
+        }
+        setHasAutoLocationResolved(true);
+      }
       setIsDetecting(false);
     }
   }, [states]);
+
+  const handleApproveLocationConsent = useCallback(() => {
+    try {
+      localStorage.setItem(LOCATION_CONSENT_KEY, "granted");
+    } catch {
+      // no-op
+    }
+
+    setHasLocationConsent(true);
+    setShowLocationConsentDialog(false);
+
+    if (consentRequestSource === "manual") {
+      handleDetectLocation(false, true);
+      return;
+    }
+    handleDetectLocation(true, true, true);
+  }, [consentRequestSource, handleDetectLocation]);
+
+  const handleCancelLocationConsent = useCallback(() => {
+    setShowLocationConsentDialog(false);
+  }, []);
+
+  // Auto-detect location after explicit consent.
+  useEffect(() => {
+    if (autoDetectDone.current) return;
+    if (states.length === 0) return;
+    autoDetectDone.current = true;
+
+    if (hasLocationConsent) {
+      // Reuse saved location and avoid geolocation prompt on each refresh.
+      if (saved.stateId || saved.districtId) {
+        if (!selectedStateId && saved.stateId) {
+          setSelectedStateId(saved.stateId);
+        }
+        if (!selectedDistrictId && saved.districtId) {
+          setSelectedDistrictId(saved.districtId);
+        }
+        return;
+      }
+
+      // We already tried auto detect once after consent; do not retrigger.
+      if (hasAutoLocationResolved) {
+        if (!selectedStateId) {
+          setSelectedStateId(DEFAULT_STATE_ID);
+          localStorage.setItem("selectedStateId", DEFAULT_STATE_ID);
+          localStorage.removeItem("selectedDistrictId");
+        }
+        return;
+      }
+
+      handleDetectLocation(true, true, true);
+      return;
+    }
+
+    setConsentRequestSource("auto");
+    setShowLocationConsentDialog(true);
+  }, [
+    states,
+    hasLocationConsent,
+    hasAutoLocationResolved,
+    handleDetectLocation,
+    saved.stateId,
+    saved.districtId,
+    selectedStateId,
+    selectedDistrictId,
+  ]);
 
   const todayTimes = dailyEntry ? apiEntryToDailyTimes(dailyEntry) : null;
   const hijriDate = dailyEntry?.hijri_date?.full_date;
@@ -145,6 +336,7 @@ const Index = () => {
     localStorage.setItem("selectedStateId", stateId);
     setSelectedDistrictId("");
     localStorage.removeItem("selectedDistrictId");
+    setPendingDetectedDistrictName("");
   }, []);
 
   const handleDistrictChange = useCallback((districtId: string) => {
@@ -152,12 +344,27 @@ const Index = () => {
     localStorage.setItem("selectedDistrictId", districtId);
   }, []);
 
-  // Auto-select first district when districts load and no district is selected
-  if (districts.length > 0 && !selectedDistrictId) {
-    const firstDistrict = districts[0];
-    setSelectedDistrictId(firstDistrict._id);
-    localStorage.setItem("selectedDistrictId", firstDistrict._id);
-  }
+  // Auto-select best district when districts load and no district is selected.
+  useEffect(() => {
+    if (districts.length === 0 || selectedDistrictId) return;
+
+    let selected: ApiDistrict | null = null;
+    if (pendingDetectedDistrictName) {
+      selected = findDistrictByName(pendingDetectedDistrictName, districts);
+    }
+    if (!selected) {
+      selected = findDefaultDistrict(
+        districts,
+        selectedState?.name,
+        selectedState?.name_en
+      );
+    }
+    if (!selected) return;
+
+    setSelectedDistrictId(selected._id);
+    localStorage.setItem("selectedDistrictId", selected._id);
+    setPendingDetectedDistrictName("");
+  }, [districts, selectedDistrictId, pendingDetectedDistrictName, selectedState]);
 
   return (
     <div className="min-h-screen bg-background">
@@ -166,7 +373,7 @@ const Index = () => {
         <div className="container mx-auto max-w-2xl flex items-center justify-between px-4 py-2.5 sm:py-3">
           <div className="flex items-center gap-2">
             <Moon className="h-5 w-5 text-primary animate-float" />
-            <span className="font-bold text-base sm:text-lg text-foreground">İftar Vakti</span>
+            <span className="font-bold text-base sm:text-lg text-foreground">İftar Vaktim</span>
           </div>
           <ThemeToggle />
         </div>
@@ -205,7 +412,14 @@ const Index = () => {
             onDistrictChange={handleDistrictChange}
             isLoadingStates={isLoadingStates}
             isLoadingDistricts={isLoadingDistricts}
-            onDetectLocation={() => handleDetectLocation(false)}
+            onDetectLocation={() => {
+              if (hasLocationConsent) {
+                handleDetectLocation(false, true);
+                return;
+              }
+              setConsentRequestSource("manual");
+              setShowLocationConsentDialog(true);
+            }}
             isDetecting={isDetecting}
           />
           <div className="text-center">
@@ -281,9 +495,25 @@ const Index = () => {
         {/* Footer */}
         <footer className="text-center text-[10px] sm:text-xs text-muted-foreground py-4 sm:py-6 animate-fade-in opacity-0" style={{ animationDelay: "1.2s" }}>
           <p>Namaz vakitleri T.C. Diyanet İşleri Başkanlığı verileri ile sağlanmaktadır.</p>
-          <p className="mt-1">© 2026 İftar Vakti</p>
+          <p className="mt-1">© 2026 İftar Vaktim - Tüm Hakları Saklıdır</p>
         </footer>
       </main>
+
+      <AlertDialog open={showLocationConsentDialog} onOpenChange={setShowLocationConsentDialog}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Konumunuzu kullanalım mı?</AlertDialogTitle>
+            <AlertDialogDescription>
+              İftar ve sahur saatlerini doğru gösterebilmek için konum bilginizi kullanabiliriz.
+              Konum verinizi sunucuda saklamıyoruz; yalnızca bulunduğunuz il/ilçeyi seçmek için kullanıyoruz.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel onClick={handleCancelLocationConsent}>Şimdi Değil</AlertDialogCancel>
+            <AlertDialogAction onClick={handleApproveLocationConsent}>İzin Ver</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
     </div>
   );
