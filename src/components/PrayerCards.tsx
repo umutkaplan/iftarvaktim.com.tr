@@ -29,14 +29,16 @@ export function SahurIftarCards({ times }: PrayerCardsProps) {
 
 export function DailyPrayerCards({ times }: PrayerCardsProps) {
   const prayers = [
+    { name: "İmsak (Sahur)", time: times.imsak, icon: Sunrise },
     { name: "Güneş", time: times.gunes, icon: Sunrise },
     { name: "Öğle", time: times.ogle, icon: Sun },
     { name: "İkindi", time: times.ikindi, icon: CloudSun },
+    { name: "Akşam (İftar)", time: times.aksam, icon: Sunset },
     { name: "Yatsı", time: times.yatsi, icon: MoonIcon },
   ];
 
   return (
-    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
+    <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5 sm:gap-3">
       {prayers.map((p, i) => (
         <Card key={p.name} className="border-0 bg-card hover-scale animate-scale-in opacity-0 group" style={{ animationDelay: `${0.7 + i * 0.1}s` }}>
           <CardContent className="p-3 sm:p-4 text-center">

@@ -167,32 +167,56 @@ export async function detectLocationFromBrowser(
 }
 
 export async function detectLocationFromIP(): Promise<DetectedLocation> {
-  // Provider 1: ipapi.co
-  const ipApiCo =
-    await fetchJsonWithTimeout<IpApiCoResponse>("https://ipapi.co/json/");
+  const [ipApiCo, ipWhoIs, ipInfo] = await Promise.all([
+    fetchJsonWithTimeout<IpApiCoResponse>("https://ipapi.co/json/"),
+    fetchJsonWithTimeout<IpWhoIsResponse>("https://ipwho.is/"),
+    fetchJsonWithTimeout<IpInfoResponse>("https://ipinfo.io/json"),
+  ]);
+
+  const candidates: string[] = [];
+
   if (ipApiCo && (!ipApiCo.country_code || ipApiCo.country_code === "TR")) {
-    const cityName = ipApiCo.region || ipApiCo.city || null;
-    if (cityName) return { cityName, districtName: null };
+    const city = ipApiCo.region || ipApiCo.city;
+    if (city) candidates.push(city);
   }
 
-  // Provider 2: ipwho.is
-  const ipWhoIs = await fetchJsonWithTimeout<IpWhoIsResponse>("https://ipwho.is/");
-  if (
-    ipWhoIs &&
-    ipWhoIs.success !== false &&
-    (!ipWhoIs.country_code || ipWhoIs.country_code === "TR")
-  ) {
-    const cityName = ipWhoIs.region || ipWhoIs.city || null;
-    if (cityName) return { cityName, districtName: null };
+  if (ipWhoIs && ipWhoIs.success !== false && (!ipWhoIs.country_code || ipWhoIs.country_code === "TR")) {
+    const city = ipWhoIs.region || ipWhoIs.city;
+    if (city) candidates.push(city);
   }
 
-  // Provider 3: ipinfo.io
-  const ipInfo = await fetchJsonWithTimeout<IpInfoResponse>("https://ipinfo.io/json");
   if (ipInfo && (!ipInfo.country || ipInfo.country === "TR")) {
-    const cityName = ipInfo.region || ipInfo.city || null;
-    if (cityName) return { cityName, districtName: null };
+    const city = ipInfo.region || ipInfo.city;
+    if (city) candidates.push(city);
   }
 
+  if (candidates.length === 0) return { cityName: null, districtName: null };
+
+  if (candidates.length === 1) {
+    return { cityName: candidates[0], districtName: null };
+  }
+
+  const counts = new Map<string, { count: number; original: string }>();
+  for (const candidate of candidates) {
+    const key = normalizeLocationName(candidate);
+    const existing = counts.get(key);
+    if (existing) {
+      existing.count++;
+    } else {
+      counts.set(key, { count: 1, original: candidate });
+    }
+  }
+
+  let best: { count: number; original: string } | null = null;
+  for (const entry of counts.values()) {
+    if (!best || entry.count > best.count) best = entry;
+  }
+
+  if (best && best.count >= 2) {
+    return { cityName: best.original, districtName: null };
+  }
+
+  // Providers disagree — IP location unreliable (common on mobile networks)
   return { cityName: null, districtName: null };
 }
 

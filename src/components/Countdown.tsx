@@ -1,5 +1,4 @@
 import { useState, useEffect } from "react";
-import { getNextPrayerFromTimes } from "@/lib/prayer-times";
 import type { ApiPrayerTimes } from "@/lib/api";
 
 interface CountdownProps {
@@ -9,25 +8,42 @@ interface CountdownProps {
 
 export function Countdown({ times, cityName }: CountdownProps) {
   const [timeLeft, setTimeLeft] = useState({ hours: 0, minutes: 0, seconds: 0 });
-  const [nextPrayer, setNextPrayer] = useState({ name: "", isFajr: false, isMaghrib: false, timeStr: "", time: new Date() });
+  const [label, setLabel] = useState("İftara Kalan Süre");
   const [mounted, setMounted] = useState(false);
 
   useEffect(() => {
     setMounted(true);
     const update = () => {
-      const info = getNextPrayerFromTimes(times);
-      setNextPrayer(info);
-
       const now = new Date();
-      const diff = info.time.getTime() - now.getTime();
-      if (diff > 0) {
-        const hours = Math.floor(diff / (1000 * 60 * 60));
-        const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
-        const seconds = Math.floor((diff % (1000 * 60)) / 1000);
-        setTimeLeft({ hours, minutes, seconds });
-      } else {
-        setTimeLeft({ hours: 0, minutes: 0, seconds: 0 });
+
+      const [ih, im] = times.aksam.split(":").map(Number);
+      const iftarTime = new Date(now);
+      iftarTime.setHours(ih, im, 0, 0);
+
+      const iftarDiff = iftarTime.getTime() - now.getTime();
+      if (iftarDiff > 0) {
+        setLabel("İftara Kalan Süre");
+        setTimeLeft({
+          hours: Math.floor(iftarDiff / (1000 * 60 * 60)),
+          minutes: Math.floor((iftarDiff % (1000 * 60 * 60)) / (1000 * 60)),
+          seconds: Math.floor((iftarDiff % (1000 * 60)) / 1000),
+        });
+        return;
       }
+
+      // Iftar passed — count to tomorrow's sahur (imsak)
+      const [sh, sm] = times.imsak.split(":").map(Number);
+      const sahurTime = new Date(now);
+      sahurTime.setDate(sahurTime.getDate() + 1);
+      sahurTime.setHours(sh, sm, 0, 0);
+
+      const sahurDiff = sahurTime.getTime() - now.getTime();
+      setLabel("Sahura Kalan Süre");
+      setTimeLeft({
+        hours: Math.floor(sahurDiff / (1000 * 60 * 60)),
+        minutes: Math.floor((sahurDiff % (1000 * 60 * 60)) / (1000 * 60)),
+        seconds: Math.floor((sahurDiff % (1000 * 60)) / 1000),
+      });
     };
 
     update();
@@ -42,7 +58,7 @@ export function Countdown({ times, cityName }: CountdownProps) {
   return (
     <div className="rounded-2xl bg-primary p-5 sm:p-6 md:p-8 text-primary-foreground text-center shadow-lg" style={{ animation: "fade-in-up 0.6s ease-out 0.3s forwards, pulse-glow 2s ease-in-out 0.9s infinite", opacity: 0 }}>
       <p className="text-sm sm:text-base md:text-lg font-bold opacity-95 mb-0.5">
-        {nextPrayer.isMaghrib ? "İftara Kalan" : nextPrayer.isFajr ? "Sahura Kalan" : `${nextPrayer.name} Vaktine Kalan`}
+        {label}
       </p>
       <p className="text-[10px] sm:text-xs opacity-75 mb-3 sm:mb-4">{cityName}</p>
 
@@ -55,7 +71,7 @@ export function Countdown({ times, cityName }: CountdownProps) {
       </div>
 
       <p className="mt-3 sm:mt-4 text-sm sm:text-base font-semibold opacity-90">
-        {nextPrayer.isFajr ? "Sahur (İmsak)" : nextPrayer.name}: <span className="text-base sm:text-lg font-extrabold">{nextPrayer.timeStr}</span>
+        İftar: <span className="text-base sm:text-lg font-extrabold">{times.aksam}</span>
       </p>
     </div>
   );
